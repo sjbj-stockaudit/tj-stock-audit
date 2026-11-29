@@ -57,6 +57,8 @@ const prevText = (t: Tractor) => (t.prev_meter == null ? (t.meter_reading == nul
 function autoRemarks(d: VisitDetail, t: Tractor) {
   const notes: string[] = [];
   const rel = t.related_id ? d.tractors.find((x) => x.id === t.related_id) : null;
+  if (t.related_reason === 'partial_chassis')
+    notes.push(`Verified – chassis in records incomplete (records: ${t.chassis_no}; on tractor: ${t.verified_chassis})`);
   if (rel && t.related_reason === 'near_chassis') notes.push(`Chassis close to ${rel.chassis_no} (${rel.reg_no ?? ''}) in records – re-checked by auditor`);
   if (rel && t.related_reason === 'same_plate') notes.push(`Plate ${rel.reg_no} is in records with a different chassis (${rel.chassis_no})`);
   if (t.meter_flag) notes.push(METER_FLAG_LABEL[t.meter_flag]);

@@ -791,6 +791,20 @@ async function tractorFor(c: C, id: number) {
 
 const METER_UNITS = ['km', 'hours'];
 
+/**
+ * Client records sometimes hold only part of a chassis number (e.g. "86033" for 932813586033).
+ * Counted as the same tractor only when the plate matches too and one number contains the other
+ * (at least 5 characters). Marked "partial_chassis" so reports say so.
+ */
+function partialMatch(pending: TractorRow[], key: string, reg: string | null): TractorRow | undefined {
+  const plate = idKey(reg);
+  if (!plate) return undefined;
+  return pending.find((p) => {
+    const pk = idKey(p.chassis_no);
+    return idKey(p.reg_no) === plate && pk !== key && Math.min(pk.length, key.length) >= 5 && (key.includes(pk) || pk.includes(key));
+  });
+}
+
 const RETYPE_MSG = 'Please check the chassis number on the tractor again (the number punched on the frame, not the engine number) and type it once more.';
 
 /**
@@ -835,7 +849,9 @@ app.post('/visits/:id/seen', requireRole('auditor'), async (c) => {
   if (rows.some((t) => t.chassis_key === key)) return bad(c, 'This chassis number is already recorded in this audit.', 409);
 
   const pending = rows.filter((t) => t.source === 'inventory' && t.status === 'pending');
-  const exact = pending.find((t) => idKey(t.chassis_no) === key);
+  const full = pending.find((t) => idKey(t.chassis_no) === key);
+  const partial = full ? undefined : partialMatch(pending, key, reg);
+  const exact = full ?? partial;
   const confirmed = !!b.confirm_chassis && idKey(b.confirm_chassis) === key;
   const suspect = exact ? null : suspectMatch(pending, chassis, reg);
   if (suspect && !confirmed) return c.json({ error: RETYPE_MSG, retype: true }, 409);
@@ -846,9 +862,9 @@ app.post('/visits/:id/seen', requireRole('auditor'), async (c) => {
   if (exact) {
     await c.env.DB.prepare(
       `UPDATE tractors SET status = 'verified', verified_reg = ?, verified_chassis = ?, seen_engine = ?, meter_reading = ?, meter_unit = ?,
-         location_id = ?, seen_at = ?, chassis_key = ?, retyped = ?, remarks = ?, updated_at = ? WHERE id = ?`,
+         location_id = ?, seen_at = ?, chassis_key = ?, retyped = ?, remarks = ?, related_reason = ?, updated_at = ? WHERE id = ?`,
     )
-      .bind(reg, chassis, engine, meter, unit, locationId, at, key, retyped, remarks, at, exact.id)
+      .bind(reg, chassis, engine, meter, unit, locationId, at, key, retyped, remarks, partial ? 'partial_chassis' : null, at, exact.id)
       .run();
     id = exact.id;
   } else {
@@ -879,7 +895,7 @@ app.delete('/tractors/:id', requireRole('auditor', 'admin'), async (c) => {
   else
     await c.env.DB.prepare(
       `UPDATE tractors SET status = 'pending', verified_reg = NULL, verified_chassis = NULL, seen_engine = NULL, meter_reading = NULL,
-         meter_unit = NULL, location_id = NULL, seen_at = NULL, chassis_key = NULL, retyped = NULL, remarks = NULL, updated_at = ? WHERE id = ?`,
+         meter_unit = NULL, location_id = NULL, seen_at = NULL, chassis_key = NULL, retyped = NULL, remarks = NULL, related_reason = NULL, updated_at = ? WHERE id = ?`,
     )
       .bind(now(), t.id)
       .run();
@@ -939,8 +955,8 @@ app.patch('/seen/:id', requireRole('auditor'), async (c) => {
   const db = c.env.DB;
   const back = async (id: number) => c.json({ old_id: t.id, tractor: auditorView([(await db.prepare('SELECT * FROM tractors WHERE id = ?').bind(id).first<TractorRow>())!])[0] });
 
-  // Same chassis: only plate / engine change
-  if (key === t.chassis_key) {
+  // Same chassis on a matched tractor: only plate / engine change (an extra is matched again – a plate may now link it)
+  if (key === t.chassis_key && t.source !== 'extra') {
     await db
       .prepare(
         t.source === 'extra'
@@ -956,7 +972,9 @@ app.patch('/seen/:id', requireRole('auditor'), async (c) => {
   if (rows.some((x) => x.chassis_key === key)) return bad(c, 'This chassis number is already recorded in this audit.', 409);
   // stock tractors still open – including this one's own stock row, which is released by the change
   const pending = [...rows.filter((x) => x.source === 'inventory' && x.status === 'pending'), ...(t.source === 'inventory' ? [t] : [])];
-  const exact = pending.find((x) => idKey(x.chassis_no) === key);
+  const full = pending.find((x) => idKey(x.chassis_no) === key);
+  const partial = full ? undefined : partialMatch(pending, key, reg);
+  const exact = full ?? partial;
   const confirmed = !!b.confirm_chassis && idKey(b.confirm_chassis) === key;
   const suspect = exact ? null : suspectMatch(pending, chassis, reg);
   if (suspect && !confirmed) return c.json({ error: RETYPE_MSG, retype: true }, 409);
@@ -964,7 +982,7 @@ app.patch('/seen/:id', requireRole('auditor'), async (c) => {
   const seen = [t.meter_reading, t.meter_unit, t.location_id, t.seen_at, t.remarks] as const;
   const release = db.prepare(
     `UPDATE tractors SET status = 'pending', verified_reg = NULL, verified_chassis = NULL, seen_engine = NULL, meter_reading = NULL, meter_unit = NULL,
-       location_id = NULL, seen_at = NULL, chassis_key = NULL, retyped = NULL, remarks = NULL, updated_at = ? WHERE id = ?`,
+       location_id = NULL, seen_at = NULL, chassis_key = NULL, retyped = NULL, remarks = NULL, related_reason = NULL, updated_at = ? WHERE id = ?`,
   );
   if (exact) {
     await db.batch([
@@ -972,9 +990,9 @@ app.patch('/seen/:id', requireRole('auditor'), async (c) => {
       db
         .prepare(
           `UPDATE tractors SET status = 'verified', verified_reg = ?, verified_chassis = ?, seen_engine = ?, meter_reading = ?, meter_unit = ?,
-             location_id = ?, seen_at = ?, chassis_key = ?, retyped = 1, remarks = ?, updated_at = ? WHERE id = ?`,
+             location_id = ?, seen_at = ?, chassis_key = ?, retyped = 1, remarks = ?, related_reason = ?, updated_at = ? WHERE id = ?`,
         )
-        .bind(reg, chassis, engine, seen[0], seen[1], seen[2], seen[3], key, seen[4], at, exact.id),
+        .bind(reg, chassis, engine, seen[0], seen[1], seen[2], seen[3], key, seen[4], partial ? 'partial_chassis' : null, at, exact.id),
       db.prepare('UPDATE photos SET tractor_id = ? WHERE tractor_id = ?').bind(exact.id, t.id),
       ...(t.source === 'extra' ? [db.prepare('DELETE FROM tractors WHERE id = ?').bind(t.id)] : []),
     ]);

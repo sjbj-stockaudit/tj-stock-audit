@@ -337,6 +337,9 @@ export default function VisitView() {
                   </td>
                   <td className="px-3 py-2">
                     <TractorBadge status={t.status} />
+                    {t.related_reason === 'partial_chassis' && (
+                      <div className="mt-1 max-w-48 text-xs text-amber-700">Chassis in records is incomplete ({t.chassis_no}); the tractor shows {t.verified_chassis}.</div>
+                    )}
                     {related && (
                       <div className="mt-1 max-w-48 text-xs text-amber-700">
                         {t.related_reason === 'near_chassis'

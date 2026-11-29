@@ -73,7 +73,7 @@ export type Tractor = {
   location_id?: number | null;
   seen_at?: string | null;
   related_id?: number | null;
-  related_reason?: 'near_chassis' | 'same_plate' | null;
+  related_reason?: 'near_chassis' | 'same_plate' | 'engine_typed' | 'partial_chassis' | null;
   retyped?: number | null;
   prev_meter?: number | null;
   prev_meter_unit?: string | null;
