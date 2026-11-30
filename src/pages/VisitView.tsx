@@ -4,7 +4,7 @@ import { api, photoUrl, signatureUrl } from '../lib/api';
 import { fmtDate, fmtDateTime, fmtDistance, fmtHours, hoursBetween } from '../lib/format';
 import { downloadCentreExcel, downloadCentrePdf, downloadCentreReport, summarise } from '../lib/reports';
 import { isDocumentPhoto, type Photo, type Tractor, type User, type VisitDetail } from '../lib/types';
-import { FACILITY_RATING_LABEL, METER_FLAG_LABEL } from '../../shared/domain';
+import { FACILITY_RATING_LABEL, METER_FLAG_LABEL, distanceMetres } from '../../shared/domain';
 import { useAuth } from '../App';
 import MapView, { type MapMarker } from '../components/MapView';
 import { Button, Card, ErrorBox, Field, Loading, Modal, PageTitle, Stat, TractorBadge, VisitBadge, inputCls, useLoad } from '../components/ui';
@@ -42,6 +42,29 @@ export default function VisitView() {
   const v = d.visit;
   const sum = summarise(d);
   const photosOf = (t: Tractor) => d.photos.filter((p) => p.tractor_id === t.id);
+
+  // Office only: photos taken away from the centre and from every place the auditor checked in at
+  const awayLimit = Math.max(300, v.radius_m ?? 300);
+  const spots = [
+    ...(v.lat != null && v.lng != null ? [{ lat: v.lat, lng: v.lng }] : []),
+    ...d.locations.filter((l) => l.lat != null && l.lng != null).map((l) => ({ lat: l.lat as number, lng: l.lng as number })),
+  ];
+  const away = new Map<number, number>();
+  if (isAdmin && spots.length)
+    for (const p of d.photos) {
+      if (p.lat == null || p.lng == null) continue;
+      const dist = Math.min(...spots.map((s) => distanceMetres(p.lat as number, p.lng as number, s.lat, s.lng)));
+      if (dist > awayLimit) away.set(p.id, Math.round(dist));
+    }
+  const photoWhat = (p: Photo) => {
+    const t = p.tractor_id ? d.tractors.find((x) => x.id === p.tractor_id) : null;
+    if (t) return `${t.verified_reg || t.reg_no || t.verified_chassis || t.chassis_no} – ${p.kind === 'chassis' ? 'chassis' : p.kind === 'tractor' ? 'tractor' : 'meter'} photo`;
+    if (p.kind === 'storefront') return 'Storefront photo';
+    if (p.accessory_id) return `Accessory – ${d.accessories.find((a) => a.id === p.accessory_id)?.name ?? ''}`;
+    if (p.facility_id) return `Facility – ${d.facility.find((f) => f.id === p.facility_id)?.area ?? ''}`;
+    if (p.location_id) return `Other place – ${d.locations.find((l) => l.id === p.location_id)?.name ?? ''}`;
+    return 'Supporting document';
+  };
 
   async function act(fn: () => Promise<unknown>) {
     setBusy(true);
@@ -121,6 +144,25 @@ export default function VisitView() {
           <div className="font-semibold">Audit not carried out</div>
           <div>{v.outcome_reason}</div>
           <div className="mt-1 text-red-800/80">The auditor reported this from the centre with a storefront photo and GPS (see below). Stock was not checked.</div>
+        </Card>
+      )}
+      {away.size > 0 && (
+        <Card className="mb-4 border-red-300 bg-red-50 p-4 text-sm text-red-900">
+          <div className="font-semibold">
+            ⚠ {away.size} photo{away.size > 1 ? 's' : ''} taken away from the centre (more than {fmtDistance(awayLimit)} from the centre and from any place the auditor checked in at)
+          </div>
+          <ul className="mt-1 space-y-0.5">
+            {d.photos
+              .filter((p) => away.has(p.id))
+              .map((p) => (
+                <li key={p.id}>
+                  <button className="text-left underline" onClick={() => setZoom(p)}>
+                    {photoWhat(p)} · {fmtDistance(away.get(p.id))} away · {fmtDateTime(p.taken_at)}
+                  </button>
+                </li>
+              ))}
+          </ul>
+          <div className="mt-1 text-xs text-red-800/80">Only you see this – it is not in the reports or the client's view. Ask the auditor before approving.</div>
         </Card>
       )}
       {v.status === 'returned' && v.review_note && (
@@ -364,7 +406,19 @@ export default function VisitView() {
                     <div className="flex gap-1">
                       {photosOf(t).map((p) => (
                         <button key={p.id} onClick={() => setZoom(p)} className="shrink-0" aria-label={`${p.kind === 'other' ? 'meter' : p.kind} photo`}>
-                          <img src={photoUrl(p.id)} alt="" loading="lazy" className="h-12 w-12 rounded object-cover ring-1 ring-slate-200" />
+                          <span className="relative block">
+                            <img
+                              src={photoUrl(p.id)}
+                              alt=""
+                              loading="lazy"
+                              className={`h-12 w-12 rounded object-cover ring-1 ${away.has(p.id) ? 'ring-2 ring-red-500' : 'ring-slate-200'}`}
+                            />
+                            {away.has(p.id) && (
+                              <span className="absolute -top-1.5 -right-1.5 rounded-full bg-red-600 px-1 text-[10px] font-bold text-white" title={`${fmtDistance(away.get(p.id))} from the centre`}>
+                                ⚠
+                              </span>
+                            )}
+                          </span>
                         </button>
                       ))}
                     </div>
